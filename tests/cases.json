@@ -1,0 +1,7 @@
+{
+  "dmx_core": {
+    "arc": true,
+    "out": "tests/conformance/dmx_core.out",
+    "src": "tests/conformance/dmx_core.zan"
+  }
+}
