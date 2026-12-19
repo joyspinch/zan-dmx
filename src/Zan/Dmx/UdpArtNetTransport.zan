@@ -6,7 +6,9 @@ namespace Zan.Dmx;
 
 // 跨平台原生 Art-Net UDP 传输（静态 FFI 符号缓存 + 持久化复用 UDP Socket + Windows WinSock2 支持）。
 public class UdpArtNetTransport : IDmxTransport, IDisposable {
-#if MACOS || LINUX
+    public const int MaxPacketBytes = 65507;
+
+#if MACOS || IOS || LINUX
     private static bool sLoaded = false;
     private static nint sFnSocket = (nint)0;
     private static nint sFnSetSockOpt = (nint)0;
@@ -32,6 +34,12 @@ public class UdpArtNetTransport : IDmxTransport, IDisposable {
     public string TransportName() {
 #if MACOS
         return "macOS.UDP.ArtNet";
+#elif IOS
+        return "iOS.UDP.ArtNet";
+#elif ANDROID
+        return "Android.UDP.ArtNet";
+#elif OHOS
+        return "OHOS.UDP.ArtNet";
 #elif LINUX
         return "Linux.UDP.ArtNet";
 #elif WINDOWS
@@ -42,10 +50,10 @@ public class UdpArtNetTransport : IDmxTransport, IDisposable {
     }
 
     public bool SendPacket(string targetHost, int port, byte[] packet) {
-        if (this._disposed || targetHost == null || targetHost.Length == 0 || port <= 0 || packet == null || packet.Length == 0) {
+        if (this._disposed || targetHost == null || targetHost.Length == 0 || port <= 0 || port > 65535 || packet == null || packet.Length == 0 || packet.Length > UdpArtNetTransport.MaxPacketBytes) {
             return false;
         }
-#if MACOS || LINUX
+#if MACOS || IOS || LINUX
         if (!UdpArtNetTransport.EnsureSymbols()) { return false; }
         if (this._fd < 0) {
             int fd = NativeMemory.InvokeWithCC<int>("c", UdpArtNetTransport.sFnSocket, 2, 2, 17);
@@ -53,7 +61,7 @@ public class UdpArtNetTransport : IDmxTransport, IDisposable {
             if (UdpArtNetTransport.sFnSetSockOpt != (nint)0) {
                 nint one = NativeMemory.Alloc(4);
                 Marshal.WriteInt32(one, 1);
-#if MACOS
+#if MACOS || IOS
                 NativeMemory.InvokeWithCC<int>("c", UdpArtNetTransport.sFnSetSockOpt, fd, 65535, 32, one, 4);
 #else
                 NativeMemory.InvokeWithCC<int>("c", UdpArtNetTransport.sFnSetSockOpt, fd, 1, 6, one, 4);
@@ -65,7 +73,7 @@ public class UdpArtNetTransport : IDmxTransport, IDisposable {
 
         nint sa = NativeMemory.Alloc(16);
         NativeMemory.Fill(sa, 0, 16);
-#if MACOS
+#if MACOS || IOS
         Marshal.WriteByte(sa, (byte)16);
         Marshal.WriteByte(sa + 1, (byte)2);
 #else
@@ -116,7 +124,7 @@ public class UdpArtNetTransport : IDmxTransport, IDisposable {
 
     public void Close() {
         if (this._fd < 0) { return; }
-#if MACOS || LINUX
+#if MACOS || IOS || LINUX
         if (UdpArtNetTransport.sFnClose != (nint)0) {
             NativeMemory.InvokeWithCC<int>("c", UdpArtNetTransport.sFnClose, this._fd);
         }
@@ -134,14 +142,16 @@ public class UdpArtNetTransport : IDmxTransport, IDisposable {
         this.Close();
     }
 
-#if MACOS || LINUX
+#if MACOS || IOS || LINUX
     private static bool EnsureSymbols() {
         if (UdpArtNetTransport.sLoaded) {
             return UdpArtNetTransport.sFnSocket != (nint)0 && UdpArtNetTransport.sFnSendTo != (nint)0 && UdpArtNetTransport.sFnClose != (nint)0;
         }
         UdpArtNetTransport.sLoaded = true;
-#if MACOS
+#if MACOS || IOS
         nint libc = Interop.Load("/usr/lib/libSystem.B.dylib");
+#elif ANDROID || OHOS
+        nint libc = Interop.Load("libc.so");
 #else
         nint libc = Interop.Load("libc.so.6");
 #endif
@@ -175,7 +185,7 @@ public class UdpArtNetTransport : IDmxTransport, IDisposable {
     }
 #endif
 
-#if MACOS || LINUX || WINDOWS
+#if MACOS || IOS || LINUX || WINDOWS
     private static void WriteIpv4(nint dst, string ip) {
         List<string> parts = ip.Split(".");
         for (int i = 0; i < 4; i = i + 1) {
