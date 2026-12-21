@@ -1,37 +1,93 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 
 namespace Zan.Dmx;
 
-// 多域 DMX512 / Art-Net 灯光控制器（支持 IDisposable 自动释放底层传输）。
+// 多域 DMX512 / Art-Net 灯光控制器（单层扁平门面：直连标准库 UdpSocket 广播，支持无网络内存仿真捕获）。
 public class DmxController : IDisposable {
-    private IDmxTransport _transport;
+    public const int MaxPacketBytes = UdpSocket.MaxPacketBytes;
+
     public string TargetHost;
     public int Port;
+    private readonly bool _simulated;
+    private UdpSocket _socket;
     private Dictionary<int, DmxUniverse> _universes;
     private List<int> _universeIds;
     private int _sequence;
     private bool _disposed;
 
-    public DmxController(string targetHost, int port, IDmxTransport transport) {
+    public List<string> SentHosts;
+    public List<int> SentPorts;
+    public List<byte[]> SentPackets;
+
+    public DmxController(string targetHost = "255.255.255.255", int port = ArtNetPacket.DefaultPort, bool simulated = false) {
         this.TargetHost = (targetHost != null && targetHost.Length > 0) ? targetHost : "255.255.255.255";
         this.Port = port > 0 ? port : ArtNetPacket.DefaultPort;
-        this._transport = transport != null ? transport : new UdpArtNetTransport();
+        this._simulated = simulated;
         this._universes = new Dictionary<int, DmxUniverse>();
         this._universeIds = new List<int>();
         this._sequence = 1;
         this._disposed = false;
+        if (simulated) {
+            this.SentHosts = new List<string>();
+            this.SentPorts = new List<int>();
+            this.SentPackets = new List<byte[]>();
+        } else {
+            this._socket = new UdpSocket();
+            this._socket.EnableBroadcast();
+        }
     }
 
+    public static DmxController CreateSimulated(string targetHost = "255.255.255.255", int port = ArtNetPacket.DefaultPort) {
+        return new DmxController(targetHost, port, true);
+    }
+
+    public bool IsDisposed { get { return this._disposed; } }
+
     public string TransportName() {
-        return this._transport.TransportName();
+        if (this._simulated) { return "Mock.ArtNet"; }
+#if MACOS
+        return "macOS.UDP.ArtNet";
+#elif IOS
+        return "iOS.UDP.ArtNet";
+#elif ANDROID
+        return "Android.UDP.ArtNet";
+#elif OHOS
+        return "OHOS.UDP.ArtNet";
+#elif LINUX
+        return "Linux.UDP.ArtNet";
+#elif WINDOWS
+        return "Windows.WinSock2.ArtNet";
+#else
+        return "Unsupported.ArtNet";
+#endif
+    }
+
+    public byte[] LastPacket() {
+        if (!this._simulated || this.SentPackets == null || this.SentPackets.Count == 0) { return new byte[0]; }
+        return this.SentPackets[this.SentPackets.Count - 1];
+    }
+
+    private bool SendPacket(byte[] packet) {
+        if (this._disposed || packet == null || packet.Length == 0) { return false; }
+        if (this._simulated) {
+            this.SentHosts.Add(this.TargetHost);
+            this.SentPorts.Add(this.Port);
+            byte[] copy = new byte[packet.Length];
+            NativeMemory.Copy((nint)copy, (nint)packet, packet.Length);
+            this.SentPackets.Add(copy);
+            return true;
+        }
+        return this._socket != null && this._socket.SendTo(this.TargetHost, this.Port, packet) == packet.Length;
     }
 
     public DmxUniverse GetOrCreateUniverse(int universeId) {
-        if (this._universes.ContainsKey(universeId)) {
-            return this._universes[universeId];
+        DmxUniverse u = null;
+        if (this._universes.TryGetValue(universeId, out u) && u != null) {
+            return u;
         }
-        DmxUniverse u = new DmxUniverse(universeId);
+        u = new DmxUniverse(universeId);
         this._universes[universeId] = u;
         this._universeIds.Add(universeId);
         return u;
@@ -44,13 +100,13 @@ public class DmxController : IDisposable {
         this._sequence = this._sequence + 1;
         if (this._sequence > 255) { this._sequence = 1; }
         byte[] pkt = ArtNetPacket.EncodeArtDmx(u.UniverseId, seq, (byte)0, u.ToBytes());
-        return this._transport.SendPacket(this.TargetHost, this.Port, pkt);
+        return this.SendPacket(pkt);
     }
 
     public bool SendArtPoll() {
         if (this._disposed) { return false; }
         byte[] pkt = ArtNetPacket.EncodeArtPoll((byte)0x02, (byte)0x00);
-        return this._transport.SendPacket(this.TargetHost, this.Port, pkt);
+        return this.SendPacket(pkt);
     }
 
     public void BlackoutAll() {
@@ -65,6 +121,9 @@ public class DmxController : IDisposable {
     public void Dispose() {
         if (this._disposed) { return; }
         this._disposed = true;
-        this._transport.Close();
+        if (this._socket != null) {
+            this._socket.Dispose();
+            this._socket = null;
+        }
     }
 }
